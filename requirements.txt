@@ -4,3 +4,4 @@ ai-edge-litert
 pillow==10.2.0
 numpy==1.26.4
 python-multipart==0.0.9
+slowapi==0.1.9
