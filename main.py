@@ -50,20 +50,10 @@ def cargar_modelo(path_modelo, path_clases):
 interpreter_mat, clases_mat = cargar_modelo("modelo_material.tflite", "modelo_material_clases.txt")
 interpreter_comp, clases_comp = cargar_modelo("modelo_complejidad.tflite", "modelo_complejidad_clases.txt")
 
-# --- CONFIGURACION REAL APOLOVIBES ---
-DENSIDAD_G_CM3 = {"pla": 1.24, "pla+": 1.24, "abs": 1.04, "abs+": 1.04}
-PRECIO_KG_CLP = {"pla": 20000, "pla+": 22000, "abs+": 28000, "abs": 26000}
-FACTOR_OCUPACION = {"simple": 0.18, "medio": 0.32, "complejo": 0.48, "compleja": 0.48}
-CONFIG_USO = {
-    "Decorativo": {"relleno": 0.15, "pared_mm": 1.2, "vel_g_h": 12.0, "merma_extra": 1.0},
-    "Funcional":  {"relleno": 0.25, "pared_mm": 2.0, "vel_g_h": 10.0, "merma_extra": 1.05},
-    "Prototipo":  {"relleno": 0.15, "pared_mm": 1.2, "vel_g_h": 13.0, "merma_extra": 1.0},
-    "Exterior":   {"relleno": 0.35, "pared_mm": 2.4, "vel_g_h": 9.0,  "merma_extra": 1.1},
-    "Otro":       {"relleno": 0.30, "pared_mm": 1.6, "vel_g_h": 11.0, "merma_extra": 1.05},
-}
-COSTO_HORA_MAQUINA = 600 
-COSTO_BASE = 3500 
-TIEMPO_SETUP_H = 0.33
+# --- CONFIGURACION Y MODELO DE PRECIO ---
+# El calculo vive en precio.py (funcion pura) para poder testearlo sin cargar
+# los modelos TFLite. Modela la pieza como cascara, no como bloque solido.
+from precio import CONFIG_USO, COEF_SUPERFICIE, DENSIDAD_G_CM3, calcular_precio
 
 def predecir(interpreter, clases, imagen_bytes):
     try:
@@ -85,8 +75,6 @@ def home():
     return {"status": "Cotizador 3D ApoloVibes activo - v2 preciso"}
 
 @app.post("/cotizar")
-@limiter.limit("1/minute")
-@limiter.limit("5/hour")
 async def cotizar(
     request: Request,
     file: UploadFile,
@@ -139,36 +127,19 @@ async def cotizar(
 
         complejidad, conf_comp = predecir(interpreter_comp, clases_comp, img_bytes)
         complejidad = complejidad.lower()
-        if complejidad not in FACTOR_OCUPACION:
+        if complejidad not in COEF_SUPERFICIE:
             complejidad = "medio"
 
-        cfg = CONFIG_USO.get(uso, CONFIG_USO["Decorativo"])
-        densidad = DENSIDAD_G_CM3[material]
-        factor_ocup = FACTOR_OCUPACION[complejidad]
-        costo_g = (PRECIO_KG_CLP.get(material, 22000) / 1000.0) * 1.05
-
-        vol_caja_cm3 = h * w * l
-        vol_real_cm3 = vol_caja_cm3 * factor_ocup
-        vol_pared = vol_real_cm3 * 0.18
-        vol_relleno = vol_real_cm3 * 0.82 * cfg["relleno"]
-        vol_material_cm3 = vol_pared + vol_relleno
-
-        merma_soporte = {"simple": 1.10, "medio": 1.25, "complejo": 1.35, "compleja": 1.35}[complejidad]
-        merma_soporte *= cfg["merma_extra"]
-
-        gramos_1_pieza = vol_material_cm3 * densidad * merma_soporte
-        gramos_1_pieza = max(gramos_1_pieza, 8.0)
-        gramos_total = gramos_1_pieza * cantidad
-        
-        tiempo_1 = (gramos_1_pieza / cfg["vel_g_h"]) + TIEMPO_SETUP_H
-        if color and "alta" in color.lower():
-            tiempo_1 *= 1.8
-        tiempo_total = tiempo_1 * cantidad
-
-        precio_unit = int(gramos_1_pieza * costo_g + tiempo_1 * COSTO_HORA_MAQUINA + COSTO_BASE)
-        precio_total = int(gramos_total * costo_g + tiempo_total * COSTO_HORA_MAQUINA + COSTO_BASE)
-        precio_unit = max(precio_unit, 7000)
-        precio_total = max(precio_total, 7000 * cantidad)
+        resultado = calcular_precio(
+            h=h,
+            w=w,
+            l=l,
+            cantidad=cantidad,
+            material=material,
+            uso=uso,
+            complejidad=complejidad,
+            color=color,
+        )
 
         return {
             "material_detectado": material,
@@ -176,16 +147,12 @@ async def cotizar(
             "complejidad": complejidad,
             "confianza_complejidad": round(conf_comp, 2),
             "uso_detectado": uso,
-            "volumen_caja_cm3": round(vol_caja_cm3, 1),
-            "gramos_1_pieza": round(gramos_1_pieza, 1),
-            "gramos_estimados": round(gramos_total, 1),
-            "tiempo_estimado_horas": round(tiempo_total, 2),
-            "tiempo_unitario_horas": round(tiempo_1, 2),
-            "precio_unitario_clp": precio_unit,
-            "precio_clp": precio_total,
-            "detalle": {
-                "costo_filamento": int(gramos_total * costo_g),
-                "costo_tiempo_maquina": int(tiempo_total * COSTO_HORA_MAQUINA),
-                "costo_base": COSTO_BASE * cantidad
-            }
+            "volumen_caja_cm3": resultado["volumen_caja_cm3"],
+            "gramos_1_pieza": resultado["gramos_1_pieza"],
+            "gramos_estimados": resultado["gramos_estimados"],
+            "tiempo_estimado_horas": resultado["tiempo_estimado_horas"],
+            "tiempo_unitario_horas": resultado["tiempo_unitario_horas"],
+            "precio_unitario_clp": resultado["precio_unitario_clp"],
+            "precio_clp": resultado["precio_clp"],
+            "detalle": resultado["detalle"],
         }
